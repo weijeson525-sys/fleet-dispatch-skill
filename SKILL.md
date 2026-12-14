@@ -47,7 +47,9 @@ description: 舰队派单台账与席位迁移纪律——任务编号、request
 6. 绑定席位到新账号，旧对话不迁移、追问开新对话带摘要；
 7. 台账记录迁移单（编号、源、目标、清单路径）。
 
-快照保留最近 30 份。密钥/cookie/会话永不进档案、永不进台账。
+快照保留最近 30 份。密钥/cookie/会话永不进档案、永不进台账（纪律要求；
+工具只拒收已知敏感文件名与 symlink，识别不了自由文本里藏的秘密，
+且快照目前只是哈希清单、不含文件内容，不能据此恢复档案）。
 
 ## 工具
 
@@ -55,6 +57,7 @@ description: 舰队派单台账与席位迁移纪律——任务编号、request
 S=~/workspace/custom-skills/fleet-dispatch/scripts/fleet_dispatch.py
 python3 $S assign --seat W03 --title "审计 X" --request-id 20261214-audit-x
 python3 $S update --code F-0001 --status dispatched
+python3 $S update --code F-0001 --status running
 python3 $S update --code F-0001 --status done --result "报告路径/链接"
 python3 $S reply  --code F-0001 --note "追问内容"
 python3 $S list [--seat W03] [--status running]
