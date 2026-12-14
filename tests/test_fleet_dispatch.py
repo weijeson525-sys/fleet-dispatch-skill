@@ -101,3 +101,94 @@ class Dispatch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class DispatchPending(unittest.TestCase):
+    """Audit batch1 pending items: roles/owner, reply idempotency,
+    restorable snapshots, concurrency semantics, rerun approval."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.root = Path(self.tmp.name)
+    def tearDown(self): self.tmp.cleanup()
+
+    def test_role_gate_and_owner(self):
+        c, _ = run(self.root, "--role", "read", "assign", "--seat", "W03",
+                   "--title", "x", "--request-id", "r1")
+        self.assertEqual(c, 3)
+        c, o = run(self.root, "--actor", "W05", "--role", "dispatch", "assign",
+                   "--seat", "W03", "--title", "x", "--request-id", "r1")
+        self.assertEqual(c, 0)
+        # another dispatcher cannot update W05's task; staff can
+        c, _ = run(self.root, "--actor", "W01", "--role", "dispatch", "update",
+                   "--code", "F-0001", "--status", "dispatched")
+        self.assertEqual(c, 3)
+        c, _ = run(self.root, "--actor", "W05", "--role", "staff", "update",
+                   "--code", "F-0001", "--status", "dispatched")
+        self.assertEqual(c, 0)
+        # dispatch list hides other owners' tasks
+        c, o = run(self.root, "--actor", "W01", "--role", "dispatch", "list")
+        self.assertIn("# 0 task(s)", o)
+
+    def test_reply_and_update_idempotent(self):
+        run(self.root, "assign", "--seat", "W03", "--title", "x", "--request-id", "r1")
+        for _ in range(2):
+            c, o = run(self.root, "reply", "--code", "F-0001", "--note", "ping",
+                       "--operation-id", "op1")
+            self.assertEqual(c, 0)
+        self.assertTrue(json.loads(o)["deduped"])
+        c, _ = run(self.root, "reply", "--code", "F-0001", "--note", "different",
+                   "--operation-id", "op1")
+        self.assertEqual(c, 2)
+        data = json.loads((self.root / "tasks.json").read_text(encoding="utf-8"))
+        replies = [h for h in data["tasks"][0]["history"] if h["event"] == "reply"]
+        self.assertEqual(len(replies), 1)
+
+    def test_cap_queue_and_persisted(self):
+        run(self.root, "assign", "--seat", "W03", "--title", "a",
+            "--request-id", "r1", "--max-concurrent", "1")
+        # cap persisted: no flag needed, reject by default
+        c, _ = run(self.root, "assign", "--seat", "W03", "--title", "b",
+                   "--request-id", "r2")
+        self.assertEqual(c, 3)
+        c, o = run(self.root, "assign", "--seat", "W03", "--title", "b",
+                   "--request-id", "r2", "--on-cap", "queue")
+        self.assertEqual(c, 0); self.assertTrue(json.loads(o)["over_cap_queued"])
+
+    def test_snapshot_restore_roundtrip(self):
+        seat = self.root / "seat"; (seat / "memory").mkdir(parents=True)
+        (seat / "IDENTITY.md").write_text("W03", encoding="utf-8")
+        (seat / "memory" / "note.md").write_text("hello", encoding="utf-8")
+        c, o = run(self.root, "snapshot", "--seat", "W03", "--dir", str(seat))
+        self.assertEqual(c, 0); manifest = json.loads(o)["manifest"]
+        dest = self.root / "restored"
+        c, o = run(self.root, "restore", "--manifest", manifest, "--dir", str(dest))
+        self.assertEqual(c, 0); self.assertEqual(json.loads(o)["restored"], 2)
+        self.assertEqual((dest / "memory" / "note.md").read_text(), "hello")
+        # differing existing file refuses without --force
+        (dest / "IDENTITY.md").write_text("tampered", encoding="utf-8")
+        c, _ = run(self.root, "restore", "--manifest", manifest, "--dir", str(dest))
+        self.assertEqual(c, 3)
+        c, _ = run(self.root, "restore", "--manifest", manifest, "--dir", str(dest),
+                   "--force")
+        self.assertEqual(c, 0)
+        # verify --exact flags extra files
+        (dest / "extra.md").write_text("x", encoding="utf-8")
+        c, o = run(self.root, "verify", "--manifest", manifest, "--dir", str(dest))
+        self.assertEqual(c, 0)
+        c, o = run(self.root, "verify", "--manifest", manifest, "--dir", str(dest),
+                   "--exact")
+        self.assertEqual(c, 4); self.assertEqual(json.loads(o)["extra"], ["extra.md"])
+
+    def test_rerun_requires_approval_and_secret_text_refused(self):
+        run(self.root, "assign", "--seat", "W03", "--title", "x", "--request-id", "r1")
+        for s in ("dispatched", "running"):
+            run(self.root, "update", "--code", "F-0001", "--status", s)
+        run(self.root, "update", "--code", "F-0001", "--status", "done",
+            "--result", "r.md")
+        c, _ = run(self.root, "update", "--code", "F-0001", "--status", "queued")
+        self.assertEqual(c, 3)
+        c, o = run(self.root, "update", "--code", "F-0001", "--status", "queued",
+                   "--rerun-approved-by", "owner")
+        self.assertEqual(c, 0); self.assertTrue(json.loads(o)["rerun"])
+        c, _ = run(self.root, "assign", "--seat", "W03",
+                   "--title", "key sk-abcdefghijklmnopqrstuvwx",
+                   "--request-id", "r9")
+        self.assertEqual(c, 2)
